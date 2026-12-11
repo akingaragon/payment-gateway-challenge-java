@@ -1,0 +1,30 @@
+services:
+  bank_simulator:
+    container_name: bank_simulator
+    image: bbyars/mountebank:2.8.1
+    ports:
+      - "2525:2525"
+      - "8080:8080"
+    command: --configfile /imposters/bank_simulator.ejs --allowInjection
+    # Java's HTTP client rejects host names with an underscore, so the gateway reaches the bank
+    # through this alias instead of the service name.
+    networks:
+      default:
+        aliases:
+          - bank-simulator
+    volumes:
+      - type: bind
+        source: ./imposters
+        target: /imposters
+
+  payment_gateway:
+    container_name: payment_gateway
+    build: .
+    ports:
+      - "8090:8090"
+    environment:
+      GATEWAY_BANK_BASE_URL: http://bank-simulator:8080
+    # The gateway starts without the bank: a bank outage fails payments with 502, it does not stop
+    # the gateway from starting or serving GET requests.
+    depends_on:
+      - bank_simulator
