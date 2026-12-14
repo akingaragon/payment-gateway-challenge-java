@@ -4,11 +4,17 @@ server:
 spring:
   application:
     name: payment-gateway
+  # Strict JSON, for merchant requests and bank answers alike: a value of the wrong type or extra
+  # JSON after the object is an error, never silently converted into a payment or a decision.
   jackson:
     property-naming-strategy: SNAKE_CASE
+    mapper:
+      # Rejects "1050" for an amount, and 2 or "true" for the bank's decision.
+      allow-coercion-of-scalars: false
     deserialization:
       # Amounts are integers in minor units: reject 10.5 instead of silently truncating it to 10.
       accept-float-as-int: false
+      fail-on-trailing-tokens: true
 
 gateway:
   bank:

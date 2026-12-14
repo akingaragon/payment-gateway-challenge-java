@@ -80,7 +80,7 @@ function paymentJson(cardNumber) {
   return JSON.stringify({
     card_number: cardNumber,
     expiry_month: 4,
-    expiry_year: 2030,
+    expiry_year: new Date().getUTCFullYear() + 2,
     currency: "GBP",
     amount: 1050,
     cvv: "123",

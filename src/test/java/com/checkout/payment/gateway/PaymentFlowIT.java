@@ -5,6 +5,7 @@ import static com.checkout.payment.gateway.util.TestDataHelper.AUTHORIZED_CARD;
 import static com.checkout.payment.gateway.util.TestDataHelper.BANK_ERROR_CARD;
 import static com.checkout.payment.gateway.util.TestDataHelper.CVV;
 import static com.checkout.payment.gateway.util.TestDataHelper.DECLINED_CARD;
+import static com.checkout.payment.gateway.util.TestDataHelper.FIXED_CLOCK;
 import static com.checkout.payment.gateway.util.TestDataHelper.requestJson;
 import static com.checkout.payment.gateway.util.TestDataHelper.validRequestJson;
 import static com.github.tomakehurst.wiremock.client.WireMock.anyRequestedFor;
@@ -28,17 +29,23 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
+import java.time.Clock;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.actuate.observability.AutoConfigureObservability;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Primary;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -49,7 +56,8 @@ import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
 
 /**
  * End-to-end through the whole application, with WireMock playing the bank the same way the
- * simulator does: odd last digit authorizes, even declines, zero answers 503.
+ * simulator does: odd last digit authorizes, even declines, zero answers 503. The clock is pinned,
+ * so the test cards' expiry date never makes the suite fail.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -67,6 +75,16 @@ class PaymentFlowIT {
 
   @Autowired
   private MockMvc mvc;
+
+  @TestConfiguration
+  static class FixedClockConfig {
+
+    @Bean
+    @Primary
+    Clock fixedClock() {
+      return FIXED_CLOCK;
+    }
+  }
 
   @DynamicPropertySource
   static void bankProperties(DynamicPropertyRegistry registry) {
@@ -142,6 +160,16 @@ class PaymentFlowIT {
     postPayment(validRequestJson(BANK_ERROR_CARD))
         .andExpect(status().isBadGateway())
         .andExpect(jsonPath("$.title").value("Acquiring bank unavailable"));
+  }
+
+  @ParameterizedTest(name = "bank answers {0}")
+  @ValueSource(strings = {"{\"authorized\": 2}", "{\"authorized\": \"true\"}"})
+  void malformedBankDecision_returnsOutcomeUnknown(String bankAnswer) throws Exception {
+    bank.stubFor(post(BANK_PAYMENTS).willReturn(okJson(bankAnswer)));
+
+    postPayment(validRequestJson(AUTHORIZED_CARD))
+        .andExpect(status().isBadGateway())
+        .andExpect(jsonPath("$.type").value("/problems/bank-outcome-unknown"));
   }
 
   @Test

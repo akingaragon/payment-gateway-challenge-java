@@ -25,6 +25,7 @@ import com.checkout.payment.gateway.enums.Currency;
 import com.checkout.payment.gateway.enums.PaymentStatus;
 import com.checkout.payment.gateway.exception.business.BankException;
 import com.checkout.payment.gateway.exception.business.BankIntegrationException;
+import com.checkout.payment.gateway.exception.business.BankOutcomeUnknownException;
 import com.checkout.payment.gateway.exception.business.BankUnavailableException;
 import com.checkout.payment.gateway.exception.business.PaymentNotFoundException;
 import com.checkout.payment.gateway.repository.PaymentRepository;
@@ -101,7 +102,8 @@ class PaymentServiceTest {
   static Stream<BankException> bankFailures() {
     return Stream.of(
         new BankUnavailableException("down", null),
-        new BankIntegrationException("bad request", null));
+        new BankIntegrationException("bad request", null),
+        new BankOutcomeUnknownException("timeout", null));
   }
 
   @Test

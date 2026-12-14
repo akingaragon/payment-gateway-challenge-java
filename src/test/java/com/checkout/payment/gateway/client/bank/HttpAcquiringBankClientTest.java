@@ -24,6 +24,7 @@ import com.checkout.payment.gateway.domain.AuthorizationRequest;
 import com.checkout.payment.gateway.domain.AuthorizationResult;
 import com.checkout.payment.gateway.exception.business.BankException;
 import com.checkout.payment.gateway.exception.business.BankIntegrationException;
+import com.checkout.payment.gateway.exception.business.BankOutcomeUnknownException;
 import com.checkout.payment.gateway.exception.business.BankUnavailableException;
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
 import java.io.IOException;
@@ -97,6 +98,15 @@ class HttpAcquiringBankClientTest {
   }
 
   @Test
+  void authorize_treatsOtherServerErrorAsOutcomeUnknown() {
+    bank.stubFor(post(PAYMENTS).willReturn(aResponse().withStatus(500)));
+
+    BankOutcomeUnknownException thrown = assertAuthorizeFails(BankOutcomeUnknownException.class);
+
+    assertEquals("Bank returned 500 INTERNAL_SERVER_ERROR", thrown.getMessage());
+  }
+
+  @Test
   void authorize_treatsRefusedConnectionAsUnavailable() throws IOException {
     client = client("http://localhost:" + unusedPort());
 
@@ -104,32 +114,42 @@ class HttpAcquiringBankClientTest {
   }
 
   @Test
-  void authorize_treatsReadTimeoutAsUnavailable() {
+  void authorize_treatsReadTimeoutAsOutcomeUnknown() {
     bank.stubFor(post(PAYMENTS).willReturn(okJson("{\"authorized\": true}")
         .withFixedDelay((int) READ_TIMEOUT.multipliedBy(3).toMillis())));
 
-    BankUnavailableException thrown = assertAuthorizeFails(BankUnavailableException.class);
+    BankOutcomeUnknownException thrown = assertAuthorizeFails(BankOutcomeUnknownException.class);
 
     assertNotNull(thrown.getCause(), "a failure without an answer keeps its cause for debugging");
   }
 
   @Test
-  void authorize_treatsEmptySuccessAsUnavailable() {
+  void authorize_treatsEmptySuccessAsOutcomeUnknown() {
     bank.stubFor(post(PAYMENTS).willReturn(aResponse().withStatus(200)));
 
-    BankUnavailableException thrown = assertAuthorizeFails(BankUnavailableException.class);
+    BankOutcomeUnknownException thrown = assertAuthorizeFails(BankOutcomeUnknownException.class);
 
     assertEquals("Bank returned an empty response", thrown.getMessage());
   }
 
   @ParameterizedTest(name = "bank answers {0}")
   @ValueSource(strings = {"{}", "{\"authorized\": null}"})
-  void authorize_treatsMissingDecisionAsUnavailable(String body) {
+  void authorize_treatsMissingDecisionAsOutcomeUnknown(String body) {
     bank.stubFor(post(PAYMENTS).willReturn(okJson(body)));
 
-    BankUnavailableException thrown = assertAuthorizeFails(BankUnavailableException.class);
+    BankOutcomeUnknownException thrown = assertAuthorizeFails(BankOutcomeUnknownException.class);
 
     assertEquals("Bank returned no decision", thrown.getMessage());
+  }
+
+  @Test
+  void authorize_treatsUnreadableAnswerAsOutcomeUnknownWithoutKeepingBody() {
+    bank.stubFor(post(PAYMENTS).willReturn(okJson("{\"authorized\": \"" + AUTHORIZED_CARD + "\"}")));
+
+    BankOutcomeUnknownException thrown = assertAuthorizeFails(BankOutcomeUnknownException.class);
+
+    assertEquals("Bank answer could not be read", thrown.getMessage());
+    assertNull(thrown.getCause());
   }
 
   @Test

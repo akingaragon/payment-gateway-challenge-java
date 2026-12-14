@@ -1,7 +1,8 @@
 package com.checkout.payment.gateway.exception.business;
 
 /**
- * The bank answered 503, or the call failed in another way such as a timeout or no connection.
+ * The bank did not process the payment: it answered 503, or it could not be reached at all. A
+ * retry is safe.
  */
 public class BankUnavailableException extends BankException {
 

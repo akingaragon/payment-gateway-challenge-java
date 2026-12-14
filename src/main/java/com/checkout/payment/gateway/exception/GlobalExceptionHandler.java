@@ -3,6 +3,7 @@ package com.checkout.payment.gateway.exception;
 import com.checkout.payment.gateway.dto.response.RejectionError;
 import com.checkout.payment.gateway.enums.PaymentStatus;
 import com.checkout.payment.gateway.exception.business.BankIntegrationException;
+import com.checkout.payment.gateway.exception.business.BankOutcomeUnknownException;
 import com.checkout.payment.gateway.exception.business.BankUnavailableException;
 import com.checkout.payment.gateway.exception.business.PaymentNotFoundException;
 import com.checkout.payment.gateway.service.PaymentMetrics;
@@ -80,7 +81,16 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
   public ResponseEntity<ProblemDetail> handleBankUnavailable(BankUnavailableException ex) {
     log.warn("Acquiring bank unavailable: {}", ex.getMessage());
     return problem(HttpStatus.BAD_GATEWAY, "bank-unavailable", "Acquiring bank unavailable",
-        "The payment could not be completed because the acquiring bank is unavailable.");
+        "The payment was not processed because the acquiring bank is unavailable. It is safe to "
+            + "retry.");
+  }
+
+  @ExceptionHandler(BankOutcomeUnknownException.class)
+  public ResponseEntity<ProblemDetail> handleBankOutcomeUnknown(BankOutcomeUnknownException ex) {
+    log.warn("Payment outcome unknown: {}", ex.getMessage());
+    return problem(HttpStatus.BAD_GATEWAY, "bank-outcome-unknown", "Payment outcome unknown",
+        "The acquiring bank did not return a usable decision. The payment may still have been "
+            + "authorized, so do not retry it automatically.");
   }
 
   @ExceptionHandler(BankIntegrationException.class)

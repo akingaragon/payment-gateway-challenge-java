@@ -46,7 +46,7 @@ public class PaymentController {
       content = @Content)
   @ApiResponse(
       responseCode = "502",
-      description = "The acquiring bank is unavailable or failed",
+      description = "The acquiring bank is unavailable or failed, or the outcome is unknown",
       content = @Content)
   public ResponseEntity<PaymentResponse> processPayment(@Valid @RequestBody PostPaymentRequest request) {
     PaymentResponse payment = paymentService.processPayment(request);

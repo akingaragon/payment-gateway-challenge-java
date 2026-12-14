@@ -70,11 +70,12 @@ All fields are required. The simulator decides by the card's last digit: odd is 
 |---|---|---|
 | Authorized or Declined by the bank | `201 Created` with `Location` | Yes |
 | Invalid request: **Rejected** | `400 Bad Request` | No, and the bank is not called |
-| Bank answered 503, gave no decision, or the call failed (timeout, no connection) | `502 Bad Gateway` | No |
+| Bank answered 503, or could not be reached: **not processed**, safe to retry | `502 Bad Gateway` | No |
+| Bank timed out, or answered without a readable decision: **outcome unknown**, do not retry blindly | `502 Bad Gateway` | No (see the known limitation) |
 | Bank answered 400: the gateway sent a bad request | `502 Bad Gateway`, logged at ERROR | No |
 | Unknown payment id | `404 Not Found` | n/a |
 
-Errors use [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) problem details. The `type` tells a client what happened without parsing text: `/problems/payment-rejected`, `/problems/payment-not-found`, `/problems/bank-unavailable` or `/problems/bank-error`. A rejection lists every invalid field at once:
+Errors use [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) problem details. The `type` tells a client what happened without parsing text: `/problems/payment-rejected`, `/problems/payment-not-found`, `/problems/bank-unavailable`, `/problems/bank-outcome-unknown` or `/problems/bank-error`. A rejection lists every invalid field at once:
 
 ```json
 {
@@ -106,16 +107,20 @@ sequenceDiagram
             Bank-->>G: authorized true / false
             G->>G: store payment (last four digits only)
             G-->>M: 201 Authorized / Declined
-        else 503, 400, no decision, or the call failed
-            G-->>M: 502
+        else 503 or unreachable
+            G-->>M: 502 bank unavailable (safe to retry)
+        else timeout, or no readable decision
+            G-->>M: 502 outcome unknown (may be authorized)
+        else 400
+            G-->>M: 502 bank error (logged at ERROR)
         end
     end
 ```
 
 ## Design decisions
 
-- **Bank errors follow the simulator's contract.** The simulator answers 200, 400 or 503, so the gateway handles exactly those; a timeout or a refused connection is treated like a 503.
-- **Known limitation: a timeout can hide an authorization.** If the bank authorizes a payment but its answer arrives after the read timeout, the gateway reports 502 and stores nothing, and a merchant retry could charge the card twice. The fix is an `Idempotency-Key` header and reconciliation with the bank (see Next steps).
+- **Two kinds of bank failure, because the merchant's next step differs.** "Bank unavailable" means the bank certainly did not process the payment: it answered 503, or the connection could not be opened, so a retry is safe. "Outcome unknown" means the bank may have authorized it: the answer timed out, or arrived without a readable decision (another 5xx, an empty body, `"authorized": 2`). Both are 502, with a different problem `type`.
+- **Known limitation: an unknown outcome is not resolved.** The gateway tells the merchant the outcome is unknown, but stores nothing, so it cannot later say whether the bank approved the payment. Resolving it needs a durable record of the attempt and reconciliation with the bank (see Next steps).
 - **The bank's error bodies are never logged.** Some acquirers echo request fields, card number included, in their error messages.
 - **No automatic retries.** An authorization is not idempotent, so retrying could charge the card twice.
 - **The bank client speaks domain types.** `AcquiringBankClient` takes an `AuthorizationRequest` and returns an `AuthorizationResult`. The bank's JSON format stays inside `HttpAcquiringBankClient`, so the API and the bank contract can change independently, and a second acquirer is a second adapter.
@@ -123,7 +128,7 @@ sequenceDiagram
 - **Declined is a 201.** The payment was processed correctly; the bank said no.
 - **Card data is minimised.** The stored payment keeps only the last four digits. The full card number and CVV are masked in `toString()`, never echoed in errors, and a test fails the build if they appear in the logs.
 - **One error list.** Currency is validated as a String rather than bound to an enum, so an unsupported currency is reported together with every other invalid field.
-- **No lossy conversions.** `"amount": 10.5` is rejected instead of being truncated to 10.
+- **Strict JSON, in both directions.** A value of the wrong type is rejected, never converted: `"amount": "1050"` and `"amount": 10.5` are Rejected, and extra JSON after the payment object is too. The same rules apply to the bank's answer, so `"authorized": 2` or `"true"` can never become an approval.
 - **Short timeouts:** 2s to connect, 5s to answer, because a shopper is waiting at checkout.
 - **An injected `Clock`** makes the expiry check testable, including the December to January rollover. A card is valid until the end of its expiry month (UTC).
 - **Spring Boot was upgraded from 3.1 to 3.5**, which is supported and brings `RestClient`.
@@ -144,16 +149,16 @@ sequenceDiagram
   - `bank_errors_total{type}`
   - Spring's `http_client_requests_seconds`, for bank latency
 - **Tracing:** every log line carries a `traceId`, and the trace is passed to the bank in a `traceparent` header.
-- **Logs:** one INFO line per processed payment and per rejection (field names only, never values), WARN when the bank is unavailable, ERROR only when a person has to act.
+- **Logs:** one INFO line per processed payment and per rejection (field names only, never values), WARN when the bank is unavailable or the outcome is unknown, ERROR only when a person has to act.
 
 ## Testing
 
 `./gradlew build` runs all tests.
 
 - **Unit:** every validation rule, the service logic, card masking.
-- **Bank client against WireMock:** the exact bank contract, and how each answer is handled (200, 200 without a decision, 400, 503, timeout, refused connection).
+- **Bank client against WireMock:** the exact bank contract, and how each answer is handled (200, 200 without a readable decision, 400, 500, 503, timeout, refused connection).
 - **Web slice (`@WebMvcTest`):** status codes, JSON shape and error responses.
-- **`PaymentFlowIT`:** the full application against a WireMock bank that follows the simulator's rule. It covers each outcome end to end, trace propagation, metrics, and that no card data reaches the logs.
+- **`PaymentFlowIT`:** the full application against a WireMock bank that follows the simulator's rule. It covers each outcome end to end, malformed bank decisions, trace propagation, metrics, and that no card data reaches the logs. Its clock is pinned, so the test cards never expire.
 
 ## Performance
 
@@ -177,6 +182,10 @@ What it shows: the gateway stays correct under concurrent load, and its own over
 
 ## Next steps
 
-1. **`Idempotency-Key` header**, so a retry returns the original payment. This closes the double-charge risk after a timeout.
+1. **Resolve unknown outcomes.** An `Idempotency-Key` header alone is not enough: if the first attempt left no record, a retry has nothing to return. The sequence is:
+   1. Store the attempt as `PENDING` before calling the bank, and send its id to the bank as a reference.
+   2. On a decision, update it to Authorized or Declined. On a timeout, mark it `UNKNOWN`.
+   3. Reconcile `UNKNOWN` attempts with the bank, by querying it with the reference or voiding the authorization.
+   4. A retry with the same `Idempotency-Key` then returns the stored attempt and its current state instead of charging the card again.
 2. **A database** behind the existing `PaymentRepository` interface, which makes the service stateless and ready to scale horizontally.
 3. A CI pipeline, merchant authentication, and an automated end-to-end test against the real simulator.

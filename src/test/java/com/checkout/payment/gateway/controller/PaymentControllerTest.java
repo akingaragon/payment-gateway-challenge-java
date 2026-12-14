@@ -27,6 +27,7 @@ import com.checkout.payment.gateway.dto.response.PaymentResponse;
 import com.checkout.payment.gateway.enums.PaymentStatus;
 import com.checkout.payment.gateway.exception.business.BankException;
 import com.checkout.payment.gateway.exception.business.BankIntegrationException;
+import com.checkout.payment.gateway.exception.business.BankOutcomeUnknownException;
 import com.checkout.payment.gateway.exception.business.BankUnavailableException;
 import com.checkout.payment.gateway.exception.business.PaymentNotFoundException;
 import com.checkout.payment.gateway.service.PaymentMetrics;
@@ -141,7 +142,11 @@ class PaymentControllerTest {
             "expiry_month"),
         Arguments.of("amount has decimals",
             requestJson(AUTHORIZED_CARD, EXPIRY_MONTH, EXPIRY_YEAR, CURRENCY, "10.50", CVV),
-            "amount"));
+            "amount"),
+        Arguments.of("amount is text",
+            requestJson(AUTHORIZED_CARD, EXPIRY_MONTH, EXPIRY_YEAR, CURRENCY, "\"1050\"", CVV),
+            "amount"),
+        Arguments.of("JSON after the payment", validRequestJson(AUTHORIZED_CARD) + "{}", "body"));
   }
 
   @ParameterizedTest(name = "{0} -> {1}")
@@ -162,7 +167,9 @@ class PaymentControllerTest {
         Arguments.of(new BankUnavailableException("down", null), "/problems/bank-unavailable",
             "Acquiring bank unavailable"),
         Arguments.of(new BankIntegrationException("bug", null), "/problems/bank-error",
-            "Acquiring bank error"));
+            "Acquiring bank error"),
+        Arguments.of(new BankOutcomeUnknownException("timeout", null),
+            "/problems/bank-outcome-unknown", "Payment outcome unknown"));
   }
 
   @Test
